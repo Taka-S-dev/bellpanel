@@ -4,8 +4,8 @@ Bellpanel is a terminal dashboard for coding agents running in parallel:
 Claude Code, GitHub Copilot CLI and Codex. It shows which sessions are working,
 waiting for the user, or finished; rings the terminal bell when one finishes or
 starts waiting; and brings the session's window to the front when its row is
-clicked. It is meant to stay open in a terminal pane: terminal-pane in
-Obsidian, a Windows Terminal or WezTerm pane. It is Windows only.
+clicked. It is meant to stay open in a pane: a terminal in Obsidian, a
+Windows Terminal or WezTerm pane. It is Windows only.
 
 It never answers for an agent. Approving tool calls stays with each agent's own
 prompt, or with Signalpost for Claude Code.
@@ -98,7 +98,7 @@ any agent started from inside another one.
 The hook records the nearest ancestor process that owns a visible top-level
 window (skipping `explorer`), and that process's executable name. For Claude in
 VS Code that is `Code`; in Windows Terminal, `WindowsTerminal`; in
-terminal-pane, `Obsidian`.
+a terminal inside Obsidian, `Obsidian`.
 
 When that walk finds no window, the hook looks for the agent's own process
 (`claude`, `copilot`, `codex`) whose current directory, read from its PEB,
@@ -263,16 +263,17 @@ arriving later does not make it unseen again, only a new finish does.
 
 The TUI writes BEL when a session moves into *waiting* or *done* while it is
 tailing, never while replaying the file at start-up. `m` narrows that to
-waits only, or turns it off; the choice is kept in `settings.json`. terminal-pane turns that
-into a blinking dot on the tab and a flashing taskbar button, but only when the
-dashboard's terminal does not have the keyboard, which is the case it is for.
+waits only, or turns it off; the choice is kept in `settings.json`. A terminal can
+turn that into a mark on its tab and a flashing taskbar button; the Obsidian
+terminal measured in `spike/` does, but only when the dashboard's terminal
+does not have the keyboard, which is the case it is for.
 
 Once no listed session is waiting, the TUI withdraws the request with
 iTerm2's `OSC 1337;RequestAttention=no`, sent once per bell that a wait rang.
 A wait answered in the agent's own window, or a row dismissed here, then
 clears the tab mark without a visit to the dashboard. Unseen finishes do not
 hold it back, since the point is that answering clears the mark; a bell for a
-finish alone is never withdrawn. terminal-pane clears its mark
+finish alone is never withdrawn. That terminal clears its mark
 and stops the taskbar flash on it; terminals that do not know the sequence
 ignore it. An answered wait is known once the approved command has run for
 about two seconds (§6, An approved command).

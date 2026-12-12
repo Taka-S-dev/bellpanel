@@ -576,7 +576,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> io::Res
         fade_status(app);
         terminal.draw(|frame| draw(frame, app))?;
         if ring {
-            // terminal-pane turns BEL into a tab mark and a taskbar flash.
+            // Some terminals turn BEL into a tab mark and a taskbar flash.
             write_raw(b"\x07");
             // A bell for a finish alone is never withdrawn: it stays until
             // the user looks.

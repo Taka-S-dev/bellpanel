@@ -1,5 +1,5 @@
-//! Spike: can a TUI running inside terminal-pane (Obsidian -> pty-host -> conpty)
-//! bring another window to the front, and does BEL / OSC 777 mark the tab?
+//! Spike: can a TUI running in a terminal inside Obsidian (Obsidian -> pty-host
+//! -> conpty) bring another window to the front, and does BEL / OSC 777 mark the tab?
 //!
 //! Keys: j/k move, Enter or click focuses, m switches focus method,
 //! b rings BEL in 5 s, n sends OSC 777 notify in 5 s, r refreshes, q quits.

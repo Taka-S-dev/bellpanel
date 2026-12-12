@@ -61,7 +61,7 @@ Check in the order Copilot, Codex, Claude. `CLAUDE_*` variables leak into any
 agent started from inside a Claude Code session (a Copilot run started that
 way carried them all), so a Claude marker alone proves nothing.
 
-## Focusing a window from a TUI inside terminal-pane
+## Focusing a window from a TUI in a terminal inside Obsidian
 
 `focus-probe` runs as Obsidian -> pty-host -> conpty -> probe, and is clicked
 while Obsidian is in front.
@@ -80,17 +80,17 @@ while Obsidian is in front.
 - UWP windows (`ApplicationFrameHost`, e.g. Settings) report success but do not
   come forward. Not a target, so not pursued.
 
-## Marking the terminal-pane tab
+## Marking the terminal's tab in Obsidian
 
 - BEL and `OSC 777;notify` written by the TUI reach xterm.js through conpty
   (checked with node-pty: one standalone BEL after `b`, one OSC 777 after `n`).
-- terminal-pane marks the tab only when that terminal **does not have the
+- The terminal marks its tab only when it **does not have the
   keyboard** or Obsidian is in the background. A test run with the probe still
   focused shows nothing, which looked like a failure and was not.
 - Confirmed in Obsidian DevTools: BEL -> `termFocus: false` -> `attention: true`
-  -> one `.terminal-pane-tab-mark` drawn.
+  -> one tab mark drawn.
 
-## Side findings in terminal-pane (separate from this project)
+## Side findings in that terminal (separate from this project)
 
 - Some PSReadLine token colors (numbers, part of a command name) render in the
   background color, so typed or pasted text looks missing.
@@ -172,5 +172,5 @@ processes sampled every 200 ms, asking each agent to run
 - Without restarting: `RemoveFontResourceW` on each old file (repeated until
   it returns false), `AddFontResourceW` on each `_0` file, then broadcast
   `WM_FONTCHANGE`, and restart the app. 16 weights swapped this way; after
-  reopening Obsidian, terminal-pane drew the 3.5.1 icons, full size.
+  reopening Obsidian, its terminal drew the 3.5.1 icons, full size.
 - Mono shrinks icons to one cell; the plain family draws them larger.
