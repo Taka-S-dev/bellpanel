@@ -1,5 +1,6 @@
 //! bellpanel: the dashboard, plus `install` / `uninstall`. See docs/DESIGN.md.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,7 +9,7 @@ use bellpanel::event::{plain, Agent, Kind};
 use bellpanel::state::{Board, Key, Mark, Order, Session, Slot, State};
 use bellpanel::store::{self, Tail};
 use bellpanel::watch::{CommandWatch, Waiter};
-use bellpanel::{host, install};
+use bellpanel::{git, host, install};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEventKind,
     KeyModifiers, MouseButton, MouseEventKind,
@@ -27,6 +28,8 @@ const TICK: Duration = Duration::from_millis(250);
 const SPINNER_FRAME: Duration = Duration::from_millis(100);
 /// How often running processes are listed while a session waits.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How often the rows' git branches are read again.
+const BRANCH_EVERY: Duration = Duration::from_secs(5);
 /// Braille dots: one column wide everywhere. Circle quarters mix East Asian
 /// ambiguous widths (◐ ◑) with narrow ones (◓ ◒), so a terminal drawing
 /// ambiguous characters wide would shift the row every frame.
@@ -41,9 +44,10 @@ const ROW_TEXT_MIN_WIDTH: usize = 16;
 /// Fewer minutes than this is not worth showing.
 const TIMELINE_MIN_SLOTS: usize = 10;
 
-/// How many minutes of timeline fit, or 0 to leave it out.
-fn timeline_slots(width: u16, icons: bool) -> usize {
-    let fixed = ROW_FIXED_WIDTH + if icons { ICON_WIDTH } else { 0 };
+/// How many minutes of timeline fit, or 0 to leave it out. `branch` is the
+/// width of the branch column, 0 when there is none.
+fn timeline_slots(width: u16, icons: bool, branch: usize) -> usize {
+    let fixed = ROW_FIXED_WIDTH + if icons { ICON_WIDTH } else { 0 } + branch;
     let room = (width as usize).saturating_sub(fixed + 2 + ROW_TEXT_MIN_WIDTH);
     let slots = room.min(TIMELINE_SLOTS);
     if slots >= TIMELINE_MIN_SLOTS {
@@ -94,6 +98,25 @@ const AGENT_WIDTH: usize = 7;
 /// An icon and the space after it.
 const ICON_WIDTH: usize = 2;
 const FOLDER_WIDTH: usize = 20;
+/// The branch column is as wide as the longest branch on screen, up to this.
+const BRANCH_WIDTH: usize = 16;
+
+/// The width of the branch column, with the space after it: as wide as the
+/// longest of `branches`, and 0 when there is none or the rows would be
+/// left with too little room for their text.
+fn branch_column<'a>(branches: impl Iterator<Item = &'a str>, width: u16, icons: bool) -> usize {
+    let longest = branches.map(display_width).max().unwrap_or(0);
+    if longest == 0 {
+        return 0;
+    }
+    let column = longest.min(BRANCH_WIDTH) + 1;
+    let fixed = ROW_FIXED_WIDTH + if icons { ICON_WIDTH } else { 0 };
+    if (width as usize) < fixed + 2 + ROW_TEXT_MIN_WIDTH + column {
+        0
+    } else {
+        column
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -449,6 +472,13 @@ struct App {
     commands: CommandWatch,
     /// When processes were last listed for `commands`.
     watched_at: std::time::Instant,
+    /// The git branch of each row's folder, for those in a repository.
+    branches: HashMap<String, String>,
+    /// Branches being read on another thread: a folder on a drive that does
+    /// not answer must not hold the screen up.
+    branch_lookup: Option<mpsc::Receiver<HashMap<String, String>>>,
+    /// When the branches were last asked for.
+    branches_asked: Option<std::time::Instant>,
     /// When the dashboard started; the spinner's frame follows the clock, so
     /// keys pressed do not speed it up.
     started: std::time::Instant,
@@ -475,6 +505,9 @@ fn run_dashboard() -> io::Result<()> {
         attention_asked: false,
         commands: CommandWatch::default(),
         watched_at: std::time::Instant::now(),
+        branches: HashMap::new(),
+        branch_lookup: None,
+        branches_asked: None,
         started: std::time::Instant::now(),
     };
     app.board.hide_windowless = app.settings.hide_windowless;
@@ -573,6 +606,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> io::Res
             app.watched_at = std::time::Instant::now();
             watch_commands(app);
         }
+        refresh_branches(app);
         fade_status(app);
         terminal.draw(|frame| draw(frame, app))?;
         if ring {
@@ -1077,14 +1111,60 @@ fn age_style(session: &Session, now: u64, newest: Option<u64>) -> Style {
     }
 }
 
+/// Reads the git branch of each row's folder every `BRANCH_EVERY`, off the
+/// main thread, and takes in the answer when it is there.
+fn refresh_branches(app: &mut App) {
+    if let Some(rx) = &app.branch_lookup {
+        match rx.try_recv() {
+            Ok(found) => {
+                app.branches = found;
+                app.branch_lookup = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => app.branch_lookup = None,
+        }
+    }
+    if app
+        .branches_asked
+        .is_some_and(|at| at.elapsed() < BRANCH_EVERY)
+    {
+        return;
+    }
+    app.branches_asked = Some(std::time::Instant::now());
+    let mut folders: Vec<String> = app
+        .board
+        .rows(now_ms())
+        .iter()
+        .map(|s| s.cwd.clone())
+        .collect();
+    folders.sort();
+    folders.dedup();
+    if folders.is_empty() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    app.branch_lookup = Some(rx);
+    std::thread::spawn(move || {
+        let found = folders
+            .into_iter()
+            .filter_map(|folder| git::branch(&folder).map(|branch| (folder, branch)))
+            .collect();
+        let _ = tx.send(found);
+    });
+}
+
 /// How one row is drawn apart from its session.
 #[derive(Clone, Copy)]
-struct RowLook {
+struct RowLook<'a> {
     /// The pointer is on its folder link.
     hovered: bool,
     icons: bool,
     /// A hidden row, listed on request.
     hidden: bool,
+    /// The git branch its folder is on, if it is in a repository.
+    branch: Option<&'a str>,
+    /// The width of the branch column, 0 when it is left out.
+    branch_width: usize,
 }
 
 fn session_line(
@@ -1093,12 +1173,14 @@ fn session_line(
     newest: Option<u64>,
     frame: usize,
     timeline: usize,
-    look: RowLook,
+    look: RowLook<'_>,
 ) -> Line<'static> {
     let RowLook {
         hovered,
         icons,
         hidden,
+        branch,
+        branch_width,
     } = look;
     let link = if hovered {
         Style::new()
@@ -1122,11 +1204,19 @@ fn session_line(
             Span::raw(" ".repeat(
                 FOLDER_WIDTH - display_width(&clip_width(session.folder(), FOLDER_WIDTH)) + 1,
             )),
-            Span::styled(
-                format!("{:>4}  ", age(now, session.since)),
-                age_style(session, now, newest),
-            ),
         ];
+    // A column of its own, so the branches line up whatever the folder
+    // names' lengths; a row outside a repository leaves it blank.
+    if branch_width > 0 {
+        spans.push(Span::styled(
+            pad(branch.unwrap_or(""), branch_width - 1),
+            dim,
+        ));
+    }
+    spans.push(Span::styled(
+        format!("{:>4}  ", age(now, session.since)),
+        age_style(session, now, newest),
+    ));
     if timeline > 0 {
         spans.extend(timeline_spans(session, now, timeline));
     }
@@ -1499,7 +1589,15 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(area);
-    let timeline = timeline_slots(area.width, app.settings.icons);
+    let branch_width = branch_column(
+        app.board
+            .rows(now)
+            .iter()
+            .filter_map(|s| app.branches.get(&s.cwd).map(String::as_str)),
+        area.width,
+        app.settings.icons,
+    );
+    let timeline = timeline_slots(area.width, app.settings.icons, branch_width);
 
     frame.render_widget(Paragraph::new(header(app, now)), head_area);
 
@@ -1539,6 +1637,8 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
                     hovered: app.hover == Some(i),
                     icons: app.settings.icons,
                     hidden: app.board.show_hidden && app.board.is_hidden(s, now),
+                    branch: app.branches.get(&s.cwd).map(String::as_str),
+                    branch_width,
                 },
             ))
         })
@@ -1738,6 +1838,9 @@ mod tests {
             attention_asked: false,
             commands: CommandWatch::default(),
             watched_at: std::time::Instant::now(),
+            branches: HashMap::new(),
+            branch_lookup: None,
+            branches_asked: None,
             started: std::time::Instant::now(),
         };
         for e in events {
@@ -1763,6 +1866,45 @@ mod tests {
         assert!(text.contains("claude 0s"), "{text}");
         assert!(!text.contains("codex"), "{text}");
         assert!(!text.contains("copilot"), "{text}");
+    }
+
+    #[test]
+    fn branches_have_a_column_of_their_own() {
+        let now = now_ms();
+        let mut app = app_with(&[
+            event("a", Kind::Prompt, now - 9_000, "go"),
+            event("longer-name", Kind::Prompt, now - 9_000, "go"),
+            event("plain", Kind::Prompt, now - 9_000, "go"),
+        ]);
+        let long = "feat/a-branch-name-too-long-to-fit";
+        for (id, branch) in [("a", "main"), ("longer-name", long)] {
+            let folder = app
+                .board
+                .rows(now)
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.cwd.clone())
+                .unwrap();
+            app.branches.insert(folder, branch.into());
+        }
+        let rows = screen(&mut app, 140, 12);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|r| r.contains(&format!(" {name} ")))
+                .unwrap_or_else(|| panic!("no row for {name}: {rows:?}"))
+        };
+        // Branches start in one column, the longest cut to the column.
+        let cut = &long[..BRANCH_WIDTH];
+        assert!(!row("longer-name").contains(&long[..BRANCH_WIDTH + 1]));
+        assert_eq!(row("a").find("main"), row("longer-name").find(cut));
+        assert!(row("a").find("main").is_some(), "{}", row("a"));
+        // A row outside a repository keeps the column blank, so the age
+        // starts where it does in the others.
+        assert_eq!(row("a").find(" 9s "), row("plain").find(" 9s "));
+        assert!(row("plain").find(" 9s ").is_some(), "{}", row("plain"));
+        // A pane too narrow for the text drops the column.
+        let narrow = screen(&mut app, 70, 12);
+        assert!(!narrow.iter().any(|r| r.contains("main")), "{narrow:?}");
     }
 
     /// The screen as text, one string per row.
@@ -1888,16 +2030,16 @@ mod tests {
 
     #[test]
     fn the_timeline_shrinks_with_the_terminal() {
-        assert_eq!(timeline_slots(130, false), TIMELINE_SLOTS);
+        assert_eq!(timeline_slots(130, false, 0), TIMELINE_SLOTS);
         assert_eq!(
-            timeline_slots(80, false),
+            timeline_slots(80, false, 0),
             80 - ROW_FIXED_WIDTH - 2 - ROW_TEXT_MIN_WIDTH
         );
         assert_eq!(
-            timeline_slots(80, true),
+            timeline_slots(80, true, 0),
             80 - ROW_FIXED_WIDTH - ICON_WIDTH - 2 - ROW_TEXT_MIN_WIDTH
         );
-        assert_eq!(timeline_slots(60, false), 0);
+        assert_eq!(timeline_slots(60, false, 0), 0);
     }
 
     #[test]

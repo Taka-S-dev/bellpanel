@@ -209,6 +209,28 @@ windows.
 Duplicate lines (same session, kind and turn within 2 s) are dropped: a hook
 defined at both user and project level runs twice under Codex.
 
+### Branch
+
+A row's folder name is followed, dim, by the git branch the folder is on.
+The TUI reads it from the repository's files (`.git/HEAD`, found by walking
+up from the session's folder, through a worktree's or submodule's `.git`
+file when there is one), every five seconds and on a thread of its own, so
+a folder on a drive that does not answer cannot hold the screen up. No git
+command is run and nothing about it goes into the event file. The files
+come with the repository, which may be someone else's, so only regular
+files of at most 4096 bytes are read, and a `.git` file that names a
+network share or a device is not followed: reading there would have Windows
+sign in to a server of the repository's choosing. For the same reason no
+symbolic link or junction is followed on the way to `HEAD`, the folders
+above the repository aside. With no
+branch checked out the row shows the first seven characters of the commit
+id; outside a repository, or when the files cannot be read, it shows
+nothing. The branches have a column of their own after the folder, as wide
+as the longest one on screen and at most 16, so they line up whatever the
+folder names' lengths. The column takes its room from the timeline, and is
+left out when no row has a branch or when the text would be left with
+fewer than 16 columns.
+
 ### An approved command
 
 No agent sends a hook between the user approving a tool call and the command

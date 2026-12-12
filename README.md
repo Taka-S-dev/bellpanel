@@ -20,6 +20,10 @@ the terminal bell, and going to the room is one click.
 The column after the agent is the app the session runs in: `code` (VS Code),
 `wt` (Windows Terminal), `wez` (WezTerm), `obs` (Obsidian).
 
+- A folder in a git repository has its branch in the next column, dim: two
+  sessions in one repository's worktrees can be told apart. A folder
+  outside a repository leaves the column blank, and a pane too narrow for
+  it shows none.
 - A waiting row says what it waits for (`Bash: cargo test`), and a working
   row the tool it last finished and how long ago, so you can tell a session
   that is getting on from one that is stuck.
